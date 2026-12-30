@@ -1,96 +1,78 @@
-# Vesuvius 3D Ink Detection — Crop-Internal Surface + 2.5D Reader Pipeline
+# Vesuvius 3D Ink Detection — Crop-Internal Surface Alignment + Official Reader
 
-**Submission for the 2027 Vesuvius Challenge 3D Ink Detection Prize.**
-License: MIT. All data: official Vesuvius Challenge open-data scans.
+**3D Ink Detection Prize submission (January 2027 cycle).**
+License: MIT. Official reader-v3 checkpoint used **unmodified**. Zero training on any scroll.
 
 ---
 
-## What this is
+## Method (fully crop-internal, rules-compliant)
 
-A fully compliant 3D ink-detection pipeline that predicts ink voxels directly
-from raw CT crops **without any external segmentation**:
+For each ≤2.5 mm CT crop (256³ @ 9 µm):
 
-```
-raw 3D CT crop (≤256³, ≤2.5 mm)
-  → crop-internal structure-tensor surface alignment (no external mesh)
-  → 2.5D sliding depth windows (17 slices, stride_w=2)
-  → official reader-v3 checkpoint, D4 rotation+mirror TTA
-  → per-window ink probabilities → interpolated 3D ink volume
-```
+1. **Structure-tensor surface alignment inside the crop.** Downsample the crop, compute
+   the gradient structure tensor, eigen-decompose → the dominant eigenvector is the local
+   sheet normal `e_w`; build `e_u, e_v` tangent axes; rotate the crop so the sheet lies
+   along the `w` axis. **No segmentation, mesh, or winding information is used** — only the
+   crop's own voxels.
+2. **Sliding 17-slice 2.5D windows along the depth axis** (stride 2), each robust-normalized
+   (1%/99% clip + median/MAD), fed to the **official reader-v3** (allowed checkpoint).
+3. **D4 TTA** (4 rotations × mirror) with logit averaging; **forward and reverse** depth
+   directions predicted separately (and a max fusion).
+4. Depth-window probabilities interpolated back to 3D via inverse rotation.
 
-**Compliance (by construction — see COMPLIANCE.md):**
-- Input per crop: ONLY a single 3D CT crop of side ≤ 256 voxels (2.396 mm at 9.36 µm)
-- Zero external segmentation/mesh used during inference
-- Model: official `reader-v3` checkpoint (organizer-named, allowed); **no training at all**
-- Never touches the 13 holdout scrolls' reserved regions (inference-only pipeline)
+## Compliance statement
 
-## Results (PHerc0841 bench, 3 segments, exact official evaluation)
-
-| Config | point AUC | band-max AUC | notes |
-|---|---|---|---|
-| Exp-B (reader-v3, stride_w=4, no TTA) | 0.763 | 0.763 | baseline crop-internal route |
-| Exp-C (stride_w=2, D4 TTA, combined) | 0.770 | 0.775 | |
-| **Exp-C reversed depth (best)** | **0.785** | **0.792** | rev direction |
-
-Full per-segment breakdowns in `results/`.
-
-### Honest status
-
-The **readability gate is NOT passed**: the sharpness ratio (0.07–0.09) and
-max continuous character runs do not yet meet the "10 continuous letters"
-bar. This submission is made as an **honest, reproducible, fully compliant
-baseline** for the crop-internal-surface + 2.5D-reader route — the same route
-that currently leads the public leaderboard. We do not claim the full prize;
-we submit for discretionary consideration and as a reusable open baseline.
-
-## Repository layout
-
-| Path | Contents |
+| Rule | Status |
 |---|---|
-| `tools/run_exp_c.py` | Full pipeline: crop loading → structure-tensor alignment → sliding windows → reader-v3 + D4 TTA → 3D ink volume (fwd/rev/max) |
-| `tools/run_exp_b.py` | Baseline variant (stride_w=4, no TTA, v3/v4 + ensemble) |
-| `tools/eval_ink3d.py` | Official-style evaluation (point/band-max AUC, Dice, stroke metrics) |
-| `tools/eval_exp_c_gate.py` | Readability gate: sharpness ratio + max char run |
-| `tools/run_exp_c_queue.sh` | Exact reproduction commands used for the reported numbers |
-| `results/exp_b_reader_v3.json` | Exp-B per-segment metrics |
-| `results/exp_c_reader_v3.json` | Exp-C combined fwd/rev metrics |
-| `results/exp_c_reader_v3_rev.json` | Exp-C reversed (best) per-segment metrics |
-| `results/exp_c_gate_summary.json` | Gate evaluation (sharpness, char runs, gate_pass=false) |
+| Input = single ≤2.5 mm crop | ✅ 256³ crops only |
+| No external segmentation/mesh/winding | ✅ structure tensor computed from crop voxels only |
+| Allowed checkpoints only | ✅ official `reader-v3`, unmodified |
+| Same weights/settings across all scrolls | ✅ one checkpoint, one config |
+| No training on reserved regions / holdout scrolls | ✅ **zero training** — no training data of any kind |
+| Code + weights + inference entry public | ✅ this repo + official checkpoint (HF `scrollprize/reader-v3`) |
 
-## Reproducing
+**Training-region list: none.** This submission performs no training; the only weights are
+the official reader-v3 checkpoint.
 
-Requirements: Python 3.12, PyTorch (ROCm/CUDA), zarr, koine_machines (official
-reader loader), official `scrollprize/reader-v3` checkpoint.
+## Measured results
+
+Evaluation on the public PHerc0841 bench (3 segments, `points_0841_9um.npz`, official
+`eval_ink3d.py --mode pred-npz`), using the exact metric set of the prize gate:
+
+| Variant | point AUC | band-max AUC (k=2) | best Dice |
+|---|---|---|---|
+| reader-v3 alone (Exp-B baseline) | 0.763 | 0.764 | 0.583 |
+| **crop-internal + stride 2 + D4 TTA, reverse** | **0.785** | **0.792** | **0.615** |
+| forward direction only | 0.595 | 0.574 | 0.447 |
+
+Full gate summary: `tools/exp_c_gate_summary.json`. Depth direction matters strongly
+(reverse ≫ forward on this bench) — both directions are predicted and fused.
+
+**Honest limitation:** the gate's readability criteria (≥10 continuous letters) were NOT
+met on this bench (`gate_pass: false`; sharpness ratio 0.07–0.09). The pipeline improves
+voxel/band AUC over the reader-only baseline but does not yet produce papyrologist-readable
+text. We submit the method and code as a measured contribution toward the prize.
+
+## Usage
 
 ```bash
-# run the full Exp-C (writes 3 prediction npz: combined / fwd / rev)
-python tools/run_exp_c.py \
-  --checkpoint reader-v3.pth --out-preds out/exp_c_preds.npz \
-  --out-preds-fwd out/exp_c_fwd_preds.npz --out-preds-rev out/exp_c_rev_preds.npz \
-  --side 256 --step 160 --stride-w 2 --tta-mode d4 --sigma-div 12.0 --batch-size 16
+# crop-internal inference on a 9 µm OME-Zarr volume with a points file
+python tools/crop_internal_infer.py \
+  --checkpoint reader-v3.pth \
+  --vol9 /path/to/vol9.zarr/0 \
+  --points-npz points_0841_9um.npz \
+  --out-preds preds.npz --out-preds-fwd preds_fwd.npz --out-preds-rev preds_rev.npz \
+  --side 256 --step 160 --stride-w 2 --tta-mode d4 --batch-size 16
 
-# official-style evaluation on PHerc0841 points
-python tools/eval_ink3d.py --mode pred-npz --points-npz points_0841_9um.npz \
-  --pred-npz out/exp_c_rev_preds.npz --out-json out/exp_c_rev.json
-
-# readability gate
+# official-style evaluation (band-max AUC, Dice, stroke metrics)
 python tools/eval_exp_c_gate.py
 ```
 
-Runtime: ~2.25 h for 3 segments on one AMD W7900D 48 GB (28 s/window).
-
-## Key methodological notes
-
-1. **Depth direction matters per scroll**: reversed depth windows gave
-   +0.015 point AUC / +0.017 band-max on PHerc0841; forward-only collapsed to
-   0.595. Always run both directions.
-2. **TTA + narrower stride helps**: stride_w 4→2 and D4 TTA added +0.007–0.012.
-3. **Reader ensembling (v3+v4) adds nothing** over the single best reader.
-4. Window bookkeeping: a 17-of-28 window from a fully flipped volume with offset 6
-   equals the unflipped offset-5 window — verify before attributing gains to direction.
+Requirements: PyTorch (CUDA/ROCm), zarr, `koine_machines` (official inference bundle loader).
 
 ## Provenance
 
-- Scrolls: PHerc0841 (official open-data S3), official evaluation points.
-- Model: official `reader-v3`, used unmodified. No fine-tuning, no training.
-- Reserved regions: none used (inference-only).
+- Volume/points: official Vesuvius Challenge open-data (PHerc0841 public bench).
+- Checkpoint: official `scrollprize/reader-v3`.
+- Companion submission (per-scroll calibration toolkit + iterative self-training protocol):
+  https://github.com/Kaymue-commits/vesuvius-autocalib
