@@ -22,6 +22,8 @@ For each ≤2.5 mm CT crop (256³ @ 9 µm):
 
 ## Compliance statement
 
+Full rule-by-rule attestation: [COMPLIANCE.md](COMPLIANCE.md) (emailed to the organizers).
+
 | Rule | Status |
 |---|---|
 | Input = single ≤2.5 mm crop | ✅ 256³ crops only |
